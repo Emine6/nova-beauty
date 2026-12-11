@@ -1,0 +1,3 @@
+Flask>=3.0
+# Rapor (NFR-02) bcrypt veya Argon2id istiyor. Kuruluysa otomatik kullanılır:
+bcrypt>=4.0
