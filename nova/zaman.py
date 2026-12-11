@@ -16,6 +16,11 @@ def iso(dt):
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def ayristir_iso(metin):
+    """'2026-12-03 14:05:00' -> datetime"""
+    return datetime.strptime(str(metin)[:19], "%Y-%m-%d %H:%M:%S")
+
+
 def ayristir_tarih(metin):
     return datetime.strptime(metin, "%Y-%m-%d").date()
 

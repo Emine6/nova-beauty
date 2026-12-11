@@ -1,3 +1,5 @@
 Flask>=3.0
-# Rapor (NFR-02) bcrypt veya Argon2id istiyor. Kuruluysa otomatik kullanılır:
+# Rapor (Bölüm 7.1) bcrypt/Argon2id istiyor; bcrypt kuruluysa otomatik kullanılır:
 bcrypt>=4.0
+# PostgreSQL için (.env içinde DB_CONNECTION=pgsql). SQLite ile çalışırken gerekmez ama kurulması zararsızdır:
+psycopg2-binary>=2.9

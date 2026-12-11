@@ -53,9 +53,9 @@ def eski_hesaplari_anonimlestir(con, simdi):
     sinir = zaman.iso(simdi - timedelta(days=30 * ayarlar.SAKLAMA_AY))
     adaylar = con.execute(
         """SELECT k.kullanici_id FROM kullanicilar k JOIN roller r ON r.rol_id = k.rol_id
-           WHERE r.rol_adi='musteri' AND k.eposta NOT LIKE 'anonim-%'
+           WHERE r.rol_adi='uye' AND k.eposta NOT LIKE 'anonim-%'
              AND k.olusturma_tarihi < ?
-             AND COALESCE((SELECT MAX(olusturma_tarihi) FROM randevular WHERE musteri_id=k.kullanici_id),'') < ?
+             AND COALESCE((SELECT MAX(olusturma_tarihi) FROM randevular WHERE musteri_id=k.kullanici_id),'1970-01-01 00:00:00') < ?
              AND NOT EXISTS (SELECT 1 FROM randevular WHERE musteri_id=k.kullanici_id
                              AND durum IN ('Onaylandi','HatirlatmaGonderildi','Islemde') AND randevu_tarihi >= ?)""",
         (sinir, sinir, simdi.date().isoformat())).fetchall()

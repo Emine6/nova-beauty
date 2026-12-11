@@ -1,82 +1,49 @@
-# Nova Beauty — Online Randevu Sistemi
+# Nova Beauty — Online Randevu Sistemi (BZ313-2026 Grup 1)
 
-Gereksinim Raporu (Grup 1) ile uyumlu, çalışan web sitesi: **ön yüz + arka yüz (API) + veri tabanı**.
-Rapor dosyası hiçbir şekilde değiştirilmemiştir.
+**Ödev 2 (Gereksinim ve Risk Raporu)** ve **Ödev 3 (Tasarım Raporu)** ile uyumlu, çalışan web sitesi:
+**ön yüz (React / Next.js) + arka yüz (Flask REST API) + veri tabanı (PostgreSQL)**. Rapor PDF'leri değiştirilmemiştir.
 
-## Çalıştırma
-
+## Hızlı başlangıç (Windows / VS Code)
 ```bash
-pip install -r requirements.txt     # Flask (+ isteğe bağlı bcrypt)
-python calistir.py                  # → http://127.0.0.1:5000
+pip install -r requirements.txt
+copy .env.example .env          # sonra .env'i açıp DB_PASSWORD'e PostgreSQL parolanızı yazın
+python -m nova.seed --sifirla   # tabloları kurar ve demo veriyi yükler
+python calistir.py              # → http://127.0.0.1:5000
 ```
-İlk çalıştırmada veri tabanı (`veri/nova.db`) ve demo veriler otomatik oluşur. Sıfırlamak için: `python -m nova.seed --sifirla`.
-Testler: `python -m unittest tests.test_senaryolari -v` (28 senaryo).
+- **PostgreSQL:** pgAdmin'de `nova_beauty_db` adında boş bir veri tabanı oluşturun (adımlar: `veritabani_postgresql/README.md`).
+- **PostgreSQL kurmak istemezseniz:** `.env` içinde `DB_CONNECTION=sqlite` yazın; hiçbir kurulum gerekmez.
+- Ön yüz **hazır derlenmiş** olarak `frontend/out/` içindedir; Node.js gerekmez. Ön yüzü değiştirmek isterseniz: `cd frontend && npm install && npm run build`.
 
-**Demo hesaplar** (parola: `Nova2026!`) — giriş penceresinde tek tıkla da girilebilir (yalnızca geliştirme modunda):
-`ayse.yilmaz@ornek.com` (üye) · `yonetici@novabeauty.test` (yönetici) · `selin.kaya@novabeauty.test` (uzman).
+**Demo hesaplar** (parola `Nova2026!`; giriş penceresinde tek tıkla da girilir): `ayse.yilmaz@ornek.com` (üye) · `onburo@novabeauty.test` (ön büro) · `yonetici@novabeauty.test` (yönetici) · `selin.kaya@novabeauty.test` (uzman).
 
-## Üç parça, ne işe yarar?
-
-| Parça | Ne? | Bu projede |
+## Mimari (Ödev 3 → kod)
+| Katman | Rapor | Bu projede |
 |---|---|---|
-| **Ön yüz (frontend)** | Tarayıcıda görünen sayfa | `static/` — HTML + CSS + sade JavaScript |
-| **Arka yüz (backend / API)** | Kuralları uygulayan, veriyi okuyup yazan sunucu | `nova/` — Python **Flask** |
-| **Veri tabanı** | Verinin kalıcı durduğu yer | **SQLite** (`veri/nova.db`, tek dosya) |
+| Mimari | ADR-001 modüler monolit | `nova/` tek Flask uygulaması, modüller: `api_auth`, `api_katalog`, `api_randevu`, `api_admin`, `api_ic`, `randevu_motoru`, `bildirim`, `isler` |
+| Veri tabanı | ADR-002 PostgreSQL, Bölüm 4 şema | `nova/sema.py` (tek kaynak) → `veritabani_postgresql/01_sema.sql` |
+| Kimlik doğrulama | ADR-003 JWT + `oturumlar` tablosu | Kısa ömürlü JWT (15 dk, bellekte) + HttpOnly/SameSite=Strict yenileme çerezi (özeti DB'de), 30 dk hareketsizlikte oturum biter, çıkışta iptal |
+| Ön yüz | React / Next.js | `frontend/` (Next.js 15, statik dışa aktarım → `frontend/out`, Flask tarafından sunulur) |
+| Yetki | Bölüm 7.2 RBAC | `uye`, `uzman`, `on_buro`, `yonetici` (sunucuda zorunlu; ön yüz yalnızca doğru ekranı gösterir) |
 
-Akış: tarayıcı → `/api/...` isteği (JSON) → Flask kuralı kontrol eder → SQLite'a yazar/okur → JSON cevap → ekran güncellenir.
-**API**, ön yüzün arka yüzle konuştuğu adreslerin listesidir (örn. `GET /api/hizmetler`, `POST /api/randevular`).
+### REST uçları (Bölüm 3) — hata biçimi her yerde `{"error":{"code","message","details"}}`
+| Grup | Uçlar |
+|---|---|
+| Kimlik | `POST /api/auth/register` (201) · `/auth/login` · `/auth/refresh` · `/auth/logout` (204) · `/auth/password-reset` (202) · `/auth/password-reset/confirm` · `GET/PATCH /api/users/me` |
+| Katalog | `GET /api/categories` · `/services` (`categoryId`, `page`, `pageSize`) · `/services/{id}` · `/experts` (`serviceIds`) · `/experts/{id}` · `/campaigns` · `/gallery` · `/settings` · `/health` · `POST /contact` |
+| Randevu | `GET /api/availability?date&serviceIds&expertId` · `/availability/days?month` · `POST /api/appointments` (201) · `GET /appointments/mine` · `/appointments/{id}` · `POST /appointments/{id}/cancel` (204; 12 saat kuralı → 409) · `PATCH /appointments/{id}/reschedule` · `GET /api/expert/appointments` (uzman) |
+| Yönetim (`/api/admin/…`) | `summary`, `appointments` (+ manuel ekleme, `PATCH …/status`, `…/reschedule`), `services`, `campaigns`, `gallery` (+ `upload`), `experts` (+ `shifts`, `leaves`), `analytics/services`, `members`, `notifications` (+ `retry`), `messages`, `audit-log` |
+| Dahili | `POST /api/internal/jobs/reminders/run` (yalnız `X-Internal-Token`) |
 
-## Hangi dosya ne yapar?
-
+## Klasörler
 ```
-calistir.py              sunucuyu başlatır
-nova/__init__.py         uygulamayı kurar, güvenlik başlıkları, hata yanıtları, sayfa yönlendirme
-nova/schema.sql          veri tabanı tabloları (Rapor ER diyagramı + "EK:" alanlar)
-nova/db.py               veri tabanı bağlantısı ve işlem (transaction) yardımcıları
-nova/ayarlar.py          sabitler: 12 saat iptal, 20 dk gelmedi, 30 dk oturum, salon bilgileri…
-nova/guvenlik.py         parola özeti, oturum, rol kontrolü (müşteri/uzman/admin), hız sınırı
-nova/randevu_motoru.py   ÇEKİRDEK: müsait saat hesabı, çift rezervasyon engeli, fiyat, iptal/erteleme, durum geçişleri
-nova/bildirim.py         SMS/e-posta kuyruğu (5 dk arayla 3 deneme, sonra yöneticiye uyarı)
-nova/isler.py            arka plan: 24 saat önce hatırlatma, süresi biten kampanyayı kapatma, 12 ay sonra anonimleştirme
-nova/yollar_acik.py      herkese açık API (hizmet, uzman, kampanya, galeri, iletişim formu)
-nova/yollar_auth.py      kayıt / giriş / çıkış / şifre sıfırlama
-nova/yollar_randevu.py   müsaitlik, randevu al/iptal/ertele, uzman takvimi
-nova/yollar_admin.py     yönetim paneli API'si (yalnızca admin)
-nova/seed.py             demo veri (28 hizmet, 3 uzman, kampanyalar, galeri…)
-static/index.html        tek sayfalık uygulamanın iskeleti
-static/css/style.css     tüm görünüm (mobil uyumlu, erişilebilir)
-static/js/yardimci.js    ortak araçlar: güvenli HTML, API çağrısı, modal, yönlendirici, takvim bileşeni
-static/js/acik.js        ana sayfa, hizmetler, kadro, kampanyalar, galeri, iletişim
-static/js/uyelik.js      giriş/kayıt, 4 adımlı randevu sihirbazı, Randevularım
-static/js/paneller.js    uzman paneli ve yönetim paneli
-static/js/ana.js         başlangıç, üst menü, alt bilgi, WhatsApp/Ara düğmeleri
-tests/                   otomatik testler
+nova/                 Arka yüz (Flask): API, iş kuralları, güvenlik, veri tabanı katmanı
+frontend/             Ön yüz (Next.js kaynak kodu) ve frontend/out (derlenmiş site)
+veritabani_postgresql/ PostgreSQL şeması, demo veri, örnek sorgular (pgAdmin için)
+tests/                39 otomatik test (TC-01…TC-08 dahil)
+betikler/             güvenlik testi, yük testi, yedekleme / geri yükleme
+DEPLOY.md             yayına alma, yedekleme, izleme
+docs/RAPOR_UYUMU.md   Rapor gereksinimi → kod eşleştirmesi ve rapor tutarsızlıkları
 ```
 
-## Rapor → kod eşleşmesi (özet)
-
-- **FR-01…05** hizmet/uzman/kampanya/galeri/iletişim → `yollar_acik.py`, `acik.js`
-- **FR-10…12** 4 adımlı randevu, müsaitlik, çift rezervasyon engeli → `randevu_motoru.py` (kilitli işlem + benzersiz indeks `ux_randevu_slot`), `uyelik.js`
-- **FR-13/14** üyelik, KVKK onayı, Randevularım → `yollar_auth.py`, `uyelik.js`
-- **FR-16…21** panel, durum yönetimi, manuel randevu, vardiya/izin, hizmet-fiyat, kampanya/galeri → `yollar_admin.py`, `paneller.js`
-- **FR-22…25** bildirim, hatırlatma, anonimleştirme → `bildirim.py`, `isler.py`
-- **Kurallar:** 12 saat iptal/erteleme eşiği, 20 dk sonra "Gelmedi", 30 dk oturum zaman aşımı, fiyat anlık kaydı (`uygulanan_fiyat`), pasife alma (silme yok).
-- **Durum makinesi:** Onaylandı → HatırlatmaGönderildi / İşlemde / Tamamlandı / İptalEdildi / Gelmedi.
-
-## Raporda olmayıp eklenen alanlar ("EK:")
-Şemada `EK:` ile işaretlidir: ör. şifre sıfırlama, iletişim mesajları, bildirim deneme sayacı, randevu `kaynak` (web/manuel), hizmet SSS tablosu. Rapordaki alanlar değiştirilmedi.
-
-## Gerçek olmayan (taklit) kısımlar
-- **SMS / e-posta:** gerçek servis bağlı değil; mesajlar günlüğe yazılır (`NOVA_SMS_FAIL=1` ile kesinti simülasyonu). Canlıda `nova/bildirim.py → sms_gonder` içine sağlayıcı bağlanmalı.
-- **Google yorumları / Instagram:** gerçek hesap bağlı değil; boş/önbellek verisi gösterilir, uydurma yorum üretilmez.
-- **KVKK metni** taslaktır; hukukçu onayı gerekir. **Telefon/adres** örnektir (`nova/ayarlar.py`).
-- **Parola özeti:** bcrypt yüklüyse bcrypt, değilse Argon2, o da yoksa scrypt (Python yerleşik) kullanılır.
-
-## Ortam değişkenleri
-`NOVA_DEV` (varsayılan 1; canlıda **0**) · `NOVA_SECRET` (oturum anahtarı) · `NOVA_DB` (veri tabanı yolu) · `NOVA_ISLER=0` (arka plan işleri kapalı) · `NOVA_HIZ_SINIRI=0` · `NOVA_SMS_FAIL=1`.
-
-## Canlıya alma kontrol listesi
-1. `NOVA_DEV=0`, güçlü `NOVA_SECRET`, HTTPS (çerez `Secure` olur).
-2. `gunicorn` gibi bir üretim sunucusu (Flask'ın geliştirme sunucusu değil).
-3. Gerçek SMS/e-posta sağlayıcısı, KVKK/aydınlatma metni, gerçek salon bilgileri.
-4. `veri/nova.db` için düzenli yedek.
+## Eski sürümden geçiyorsanız
+Önceki sürümün veri tabanı yapısı farklıdır. Eski `veri/` klasörünü silin ve `python -m nova.seed --sifirla` çalıştırın (PostgreSQL'de bu komut tabloları silip yeniden kurar — **gerçek veri varsa önce yedek alın**).

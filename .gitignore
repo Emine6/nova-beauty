@@ -1,3 +1,12 @@
+# Python
 __pycache__/
 *.pyc
+.venv/
+venv/
+# Gizli / yerel dosyalar
+.env
 veri/
+yedekler/
+# Node (ön yüz derlemesi): "frontend/out" klasörü BİLEREK yüklenir; böylece Node kurmadan site çalışır.
+frontend/node_modules/
+frontend/.next/

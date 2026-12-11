@@ -1,0 +1,16 @@
+{
+  "name": "nova-beauty-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Nova Beauty ön yüzü (React / Next.js). 'npm run build' çıktısı Flask tarafından servis edilir.",
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "python ../calistir.py"
+  },
+  "dependencies": {
+    "next": "^15.5.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

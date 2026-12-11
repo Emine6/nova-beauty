@@ -8,8 +8,40 @@ import secrets
 from datetime import timedelta, timezone
 
 KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _env_yukle():
+    """Proje klasöründeki .env dosyasını okur (ek paket gerekmez). Ortamda zaten tanımlı olan değer ezilmez."""
+    yol = os.path.join(KOK, ".env")
+    if not os.path.exists(yol):
+        return
+    with open(yol, encoding="utf-8") as f:
+        for satir in f:
+            satir = satir.strip()
+            if not satir or satir.startswith("#") or "=" not in satir:
+                continue
+            ad, _, deger = satir.partition("=")
+            deger = deger.strip()
+            if len(deger) >= 2 and deger[0] == deger[-1] and deger[0] in "\"'":
+                deger = deger[1:-1]
+            os.environ.setdefault(ad.strip(), deger)
+
+
+_env_yukle()
+
 VERI_DIZINI = os.environ.get("NOVA_VERI_DIR", os.path.join(KOK, "veri"))
-DB_YOLU = os.environ.get("NOVA_DB", os.path.join(VERI_DIZINI, "nova.db"))
+DB_YOLU = os.environ.get("NOVA_DB", os.path.join(VERI_DIZINI, "nova.db"))   # yalnızca SQLite modunda
+
+# Veri tabanı türü: DB_CONNECTION=pgsql  -> PostgreSQL (ADR-002, önerilen)
+#                   DB_CONNECTION=sqlite -> tek dosyalık yedek mod (varsayılan; kurulum gerektirmez)
+DB_TUR = "pgsql" if os.environ.get("DB_CONNECTION", "sqlite").lower() in ("pgsql", "postgres", "postgresql") else "sqlite"
+PG = {
+    "host": os.environ.get("DB_HOST", "127.0.0.1"),
+    "port": int(os.environ.get("DB_PORT", "5432")),
+    "dbname": os.environ.get("DB_DATABASE", "nova_beauty_db"),
+    "user": os.environ.get("DB_USERNAME", "postgres"),
+    "password": os.environ.get("DB_PASSWORD", ""),
+}
 
 # NOVA_DEV=1  -> geliştirme modu (demo giriş butonları açık, çerez "secure" değil)
 # Canlıya alırken NOVA_DEV=0 yapılmalı.
@@ -23,6 +55,10 @@ SLOT_DK = 30                 # randevu başlangıçları 30 dk'lık ızgarada
 IPTAL_ESIGI_SAAT = 12        # FR-14: en az 12 saat kala online iptal/erteleme
 GELMEDI_BEKLEME_DK = 20      # FR-17: 20 dk geçtiyse "Gelmedi" işaretlenebilir
 OTURUM_SURESI_DK = 30        # NFR-02: 30 dk işlem yapılmazsa oturum biter
+ERISIM_OMRU_DK = 15          # ADR-003: kısa ömürlü JWT access token
+YENILEME_OMRU_GUN = 7        # refresh token / oturum mutlak ömrü
+GIRIS_DENEME_SINIRI = 5      # Bölüm 7.1: ardışık başarısız girişte geçici kilit
+GIRIS_KILIT_DK = 15
 HATIRLATMA_SAAT = 24         # FR-23
 BILDIRIM_ARALIK_DK = 5       # FR-24: 5 dk arayla
 BILDIRIM_MAKS_DENEME = 3     # FR-24: en fazla 3 deneme
@@ -39,7 +75,13 @@ KATEGORILER = [
     PAKET_KATEGORISI,
 ]
 
-GALERI_KATEGORILERI = ["Cilt Bakımı", "Bölgesel İncelme", "Kalıcı Makyaj", "Tırnak Stüdyosu"]
+# kategori adı -> galeri süzgecinde görünen kısa ad
+KISA_AD = {KATEGORILER[0]: "Lazer Epilasyon", KATEGORILER[1]: "Cilt Bakımı", KATEGORILER[2]: "Bölgesel İncelme",
+           KATEGORILER[3]: "Kalıcı Makyaj", KATEGORILER[4]: "Tırnak Stüdyosu", KATEGORILER[5]: "Gelin Paketleri"}
+
+# Roller (tablo: roller)
+ROL_UYE, ROL_UZMAN, ROL_ON_BURO, ROL_YONETICI = "uye", "uzman", "on_buro", "yonetici"
+PERSONEL = (ROL_ON_BURO, ROL_YONETICI)
 
 # ---- Salon bilgileri (gerçek bilgilerle değiştir) ----
 SALON = {
@@ -62,10 +104,16 @@ YASAL_UYARI = ("Bu sayfada yer alan bilgiler tanıtım amaçlıdır; uygulama so
 HIZ_SINIRI_ACIK = os.environ.get("NOVA_HIZ_SINIRI", "1") == "1"
 
 
+def ic_is_anahtari():
+    """/api/internal/jobs/* uçlarını çağıran zamanlayıcının kimliği (X-Internal-Token). Tanımlı değilse uç kapalıdır."""
+    return os.environ.get("INTERNAL_JOB_TOKEN", "")
+
+
 def gizli_anahtar():
-    """Oturum çerezini imzalamak için gizli anahtar. İlk çalışmada otomatik üretilir."""
-    if os.environ.get("NOVA_SECRET"):
-        return os.environ["NOVA_SECRET"]
+    """JWT imzalama anahtarı (HS256). Canlıda NOVA_SECRET / JWT_SECRET ortam değişkeninden gelir; yoksa ilk çalışmada üretilir."""
+    for ad in ("JWT_SECRET", "NOVA_SECRET"):
+        if os.environ.get(ad):
+            return os.environ[ad]
     os.makedirs(VERI_DIZINI, exist_ok=True)
     yol = os.path.join(VERI_DIZINI, "gizli_anahtar.txt")
     if not os.path.exists(yol):

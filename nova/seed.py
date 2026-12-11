@@ -99,8 +99,8 @@ GALERI = [  # (kategori, hizmet_no)
 
 
 def galeri_svg_uret():
-    """Gerçek fotoğraf yerine kullanılan örnek görseller (static/img/galeri/)."""
-    klasor = os.path.join(ayarlar.KOK, "static", "img", "galeri")
+    """Gerçek fotoğraf yerine kullanılan örnek görseller (frontend/public/img/galeri/)."""
+    klasor = os.path.join(ayarlar.KOK, "frontend", "public", "img", "galeri")
     os.makedirs(klasor, exist_ok=True)
     for i in range(1, len(GALERI) + 1):
         for ad, renk1, renk2, etiket in (("once", "#cdbcc0", "#a99298", "ÖNCESİ"), ("sonra", "#f4cfd6", "#c97a8c", "SONRASI")):
@@ -130,7 +130,7 @@ def tohum(con, simdi=None):
     if con.execute("SELECT COUNT(*) FROM kullanicilar").fetchone()[0]:
         return False
     parola = parola_hashle(DEMO_PAROLA)
-    rol = {"musteri": 1, "uzman": 2, "admin": 3}
+    rol = {"uye": 1, "uzman": 2, "on_buro": 3, "yonetici": 4}
     random.seed(7)
 
     def kullanici(ad, eposta, tel, r, kvkk=True):
@@ -140,51 +140,54 @@ def tohum(con, simdi=None):
             (rol[r], ad, eposta, tel, parola, zaman.iso(simdi) if kvkk else None, zaman.iso(simdi))).lastrowid
 
     con.execute("BEGIN")
-    kullanici("Salon Yöneticisi", "yonetici@novabeauty.test", "05320000001", "admin")
+    kullanici("Salon Yöneticisi", "yonetici@novabeauty.test", "05320000001", "yonetici")
+    kullanici("Ön Büro Sorumlusu", "onburo@novabeauty.test", "05320000002", "on_buro")
 
-    hizmet_idleri = []
+    kat_id = {}
+    for kat in K:
+        kat_id[kat] = con.execute("INSERT INTO kategoriler (kategori_adi, kisa_ad) VALUES (?,?)",
+                                  (kat, ayarlar.KISA_AD[kat])).lastrowid
+    hizmet_idleri, hizmet_kat = [], []
     for kat, ad, sure, fiyat, acik, cihaz, seans, one in HIZMETLER:
         hid = con.execute(
-            "INSERT INTO hizmetler (kategori_adi, hizmet_adi, aciklama, cihaz_bilgisi, onerilen_seans, guncel_fiyat, "
-            "guncel_sure_dk, one_cikan_mi, islem_oncesi_sonrasi) VALUES (?,?,?,?,?,?,?,?,?)",
-            (kat, ad, acik, cihaz, seans, fiyat, sure, one, ONCESI_SONRASI[kat])).lastrowid
+            "INSERT INTO hizmetler (kategori_id, hizmet_adi, aciklama, cihaz_bilgisi, onerilen_seans, fiyat, "
+            "sure_dk, one_cikan_mi, islem_oncesi_sonrasi) VALUES (?,?,?,?,?,?,?,?,?)",
+            (kat_id[kat], ad, acik, cihaz, seans, fiyat, sure, bool(one), ONCESI_SONRASI[kat])).lastrowid
         hizmet_idleri.append(hid)
-        for sira, (s, c) in enumerate(SSS[kat]):
-            con.execute("INSERT INTO hizmet_sss (hizmet_id, soru, cevap, sira) VALUES (?,?,?,?)", (hid, s, c, sira))
+        hizmet_kat.append(kat_id[kat])
+        for sira, (s_, c_) in enumerate(SSS[kat]):
+            con.execute("INSERT INTO hizmet_sss (hizmet_id, soru, cevap, sira) VALUES (?,?,?,?)", (hid, s_, c_, sira))
 
     uzman_ids = []
     for ad, ep, tel, unvan, deneyim, bio, gunler, bas, bit, hizmet_nolari in UZMANLAR:
         kid = kullanici(ad, ep, tel, "uzman")
-        uid = con.execute("INSERT INTO uzmanlar (kullanici_id, unvan, deneyim_yili, biyografi) VALUES (?,?,?,?)",
-                          (kid, unvan, deneyim, bio)).lastrowid
+        alanlar = ", ".join(dict.fromkeys(ayarlar.KISA_AD[HIZMETLER[n - 1][0]] for n in hizmet_nolari))
+        uid = con.execute("INSERT INTO uzmanlar (kullanici_id, unvan, deneyim_yili, uzmanlik_alanlari, biyografi) VALUES (?,?,?,?,?)",
+                          (kid, unvan, deneyim, alanlar, bio)).lastrowid
         uzman_ids.append(uid)
         for no in hizmet_nolari:
             con.execute("INSERT INTO uzman_hizmetleri VALUES (?,?)", (uid, hizmet_idleri[no - 1]))
-        for gun in range(1, 8):
-            con.execute("INSERT INTO uzman_vardiyalari (uzman_id, gun_no, baslangic_saati, bitis_saati, calisiyor_mu) "
-                        "VALUES (?,?,?,?,?)", (uid, gun, bas, bit, 1 if gun in gunler else 0))
-        # Her çalışma gününde 13:00-14:00 öğle molası (önümüzdeki 120 gün)
-        for n in range(-7, 120):
-            d = bugun + timedelta(days=n)
-            if d.isoweekday() in gunler:
-                con.execute("INSERT INTO uzman_izinleri (uzman_id, baslangic_zamani, bitis_zamani, neden) VALUES (?,?,?,?)",
-                            (uid, f"{d} 13:00", f"{d} 14:00", "Öğle Molası"))
+        for gun in sorted(gunler):
+            con.execute("INSERT INTO uzman_vardiyalari (uzman_id, gun, baslangic_saati, bitis_saati) VALUES (?,?,?,?)",
+                        (uid, gun, bas, bit))
+            # Her çalışma gününde 13:00-14:00 öğle molası (haftalık tekrar eden blok)
+            con.execute("INSERT INTO uzman_molalari (uzman_id, gun, baslangic_saati, bitis_saati) VALUES (?,?,?,?)",
+                        (uid, gun, "13:00", "14:00"))
 
-    uye_ids = [kullanici(ad, ep, tel, "musteri") for ad, ep, tel in UYELER]
+    uye_ids = [kullanici(ad, ep, tel, "uye") for ad, ep, tel in UYELER]
 
     # Kampanyalar (biri bilerek süresi dolmuş: tarih filtresini ve gece işini göstermek için)
     kamp = [("Hoş Geldin Fırsatı", "Kampanya süresince randevunuzda %15 indirim uygulanır.", 15, None, -5, 60),
             ("Gelin Paketi Fırsatı", "VIP Gelin Paketi kampanya süresince paket fiyatıyla sunulur.", None, 8900, -5, 90),
             ("Yaz Fırsatı (süresi doldu)", "Bu kampanyanın süresi dolmuştur.", 10, None, -60, -30)]
-    for baslik, icerik, oran, paket, b, s in kamp:
-        con.execute("INSERT INTO kampanyalar (baslik, icerik_aciklamasi, indirim_orani, paket_tutari, baslangic_tarihi, "
+    for baslik, icerik, oran, paket, b, s_ in kamp:
+        con.execute("INSERT INTO kampanyalar (kampanya_adi, icerik_aciklamasi, indirim_orani, paket_fiyati, baslangic_tarihi, "
                     "bitis_tarihi) VALUES (?,?,?,?,?,?)",
-                    (baslik, icerik, oran, paket, str(bugun + timedelta(days=b)), str(bugun + timedelta(days=s))))
+                    (baslik, icerik, oran, paket, str(bugun + timedelta(days=b)), str(bugun + timedelta(days=s_))))
 
     for i, (kat, no) in enumerate(GALERI, 1):
-        con.execute("INSERT INTO galeri_gorselleri (hizmet_id, kategori_adi, oncesi_uri, sonrasi_uri, musteri_yayin_onayi) "
-                    "VALUES (?,?,?,?,1)", (hizmet_idleri[no - 1], kat, f"/static/img/galeri/{i}_once.svg",
-                                           f"/static/img/galeri/{i}_sonra.svg"))
+        con.execute("INSERT INTO galeri_gorselleri (kategori_id, once_resim, sonra_resim, musteri_yayin_onayi) "
+                    "VALUES (?,?,?,TRUE)", (hizmet_kat[no - 1], f"/img/galeri/{i}_once.svg", f"/img/galeri/{i}_sonra.svg"))
 
     # ---- Örnek randevular ----
     hbil = {i + 1: hid for i, hid in enumerate(hizmet_idleri)}
@@ -200,10 +203,10 @@ def tohum(con, simdi=None):
         bitis = f"{(h * 60 + m + sure) // 60:02d}:{(h * 60 + m + sure) % 60:02d}"
         ref = f"NB-{d.year}-{random.randint(0, 9999):04d}"
         rid = con.execute(
-            """INSERT INTO randevular (referans_kodu, musteri_id, uzman_id, hizmet_id, randevu_tarihi, baslangic_saati,
+            """INSERT INTO randevular (referans_kodu, musteri_id, uzman_id, randevu_tarihi, baslangic_saati,
                bitis_saati, uygulanan_fiyat, uygulanan_sure_dk, musteri_notu, durum, olusturma_tarihi, kaynak)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (ref, uye, uzman, hbil[nolar[0]], str(d), saat, bitis, fiyat, sure, notu, durum,
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (ref, uye, uzman, str(d), saat, bitis, fiyat, sure, notu, durum,
              zaman.iso(simdi - timedelta(days=5)), kaynak)).lastrowid
         for n, s in zip(nolar, satir):
             con.execute("INSERT INTO randevu_hizmetleri VALUES (?,?,?,?)", (rid, hbil[n], s[3], s[2]))
@@ -227,8 +230,15 @@ def tohum(con, simdi=None):
 
 if __name__ == "__main__":
     if "--sifirla" in sys.argv:
-        for ek in ("", "-wal", "-shm"):
-            if os.path.exists(ayarlar.DB_YOLU + ek):
-                os.remove(ayarlar.DB_YOLU + ek)
+        from .db import PG_MODU
+        if PG_MODU:
+            _c = baglan()
+            _c.execute("DROP SCHEMA public CASCADE")
+            _c.execute("CREATE SCHEMA public")
+            _c.close()
+        else:
+            for ek in ("", "-wal", "-shm"):
+                if os.path.exists(ayarlar.DB_YOLU + ek):
+                    os.remove(ayarlar.DB_YOLU + ek)
     con = baglan()
     print("Örnek veri yüklendi." if tohum(con) else "Veritabanı dolu; --sifirla ile sıfırlayabilirsin.")

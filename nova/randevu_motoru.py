@@ -1,11 +1,10 @@
 """Randevu motoru: müsaitlik (FR-11), kayıt + eşzamanlılık (FR-12), iptal/erteleme (FR-14),
 durum geçişleri (FR-17). Sistemin en kritik dosyası burası."""
 import random
-import sqlite3
 from datetime import date, datetime, timedelta
 
 from . import ayarlar, bildirim, zaman
-from .db import islem
+from .db import IntegrityError, islem
 from .hatalar import Bulunamadi, Cakisma, IsKurali, Yasak
 from .zaman import dk, saat_str
 
@@ -70,7 +69,8 @@ def hizmetleri_getir(con, idler):
         raise IsKurali("Tek randevuda en fazla 6 hizmet seçebilirsiniz.")
     q = ",".join("?" * len(idler))
     satirlar = {r["hizmet_id"]: r for r in con.execute(
-        f"SELECT * FROM hizmetler WHERE aktif_mi = 1 AND hizmet_id IN ({q})", idler)}
+        f"""SELECT h.*, k.kategori_adi FROM hizmetler h JOIN kategoriler k ON k.kategori_id = h.kategori_id
+            WHERE h.aktif_mi = 1 AND h.hizmet_id IN ({q})""", idler)}
     if len(satirlar) != len(idler):
         raise Bulunamadi("Seçilen hizmetlerden biri bulunamadı veya artık aktif değil.")
     return [satirlar[i] for i in idler]
@@ -93,19 +93,20 @@ def uygun_uzmanlar(con, hizmet_idleri, uzman_id=None):
 
 # ============================================================ müsaitlik (FR-11)
 def _mesgul(con, uzman_id, tarih, haric_id=None):
-    """Uzmanın o gün dolu olduğu aralıklar (dakika cinsinden): randevular + izin/mola blokları."""
+    """Uzmanın o gün dolu olduğu aralıklar (dakika): randevular + haftalık mola blokları + tarih aralığı izinleri."""
     aralik = []
     for r in con.execute(
             f"""SELECT baslangic_saati, bitis_saati FROM randevular
                 WHERE uzman_id = ? AND randevu_tarihi = ? AND durum IN ({ENGEL_SQL})
                   AND randevu_id != ?""", (uzman_id, tarih, haric_id or 0)):
         aralik.append((dk(r["baslangic_saati"]), dk(r["bitis_saati"])))
-    for r in con.execute(
-            """SELECT baslangic_zamani, bitis_zamani FROM uzman_izinleri
-               WHERE uzman_id = ? AND substr(baslangic_zamani,1,10) <= ? AND substr(bitis_zamani,1,10) >= ?""",
-            (uzman_id, tarih, tarih)):
-        b, s = r["baslangic_zamani"], r["bitis_zamani"]
-        aralik.append((dk(b[11:16]) if b[:10] == tarih else 0, dk(s[11:16]) if s[:10] == tarih else 1440))
+    gun = zaman.ayristir_tarih(tarih).isoweekday()
+    for r in con.execute("SELECT baslangic_saati, bitis_saati FROM uzman_molalari WHERE uzman_id = ? AND gun = ?",
+                         (uzman_id, gun)):
+        aralik.append((dk(r["baslangic_saati"]), dk(r["bitis_saati"])))
+    if con.execute("SELECT 1 FROM uzman_izinleri WHERE uzman_id = ? AND baslangic_tarihi <= ? AND bitis_tarihi >= ?",
+                   (uzman_id, tarih, tarih)).fetchone():
+        aralik.append((0, 1440))            # izin/rapor: o günün tamamı müsaitlikten çıkar
     return aralik
 
 
@@ -115,7 +116,7 @@ def _uzman_baslangiclari(con, uzman_id, sure, tarih_d, simdi, haric_id=None):
         return []
     vardiya = con.execute(
         "SELECT baslangic_saati, bitis_saati FROM uzman_vardiyalari "
-        "WHERE uzman_id = ? AND gun_no = ? AND calisiyor_mu = 1", (uzman_id, tarih_d.isoweekday())).fetchall()
+        "WHERE uzman_id = ? AND gun = ?", (uzman_id, tarih_d.isoweekday())).fetchall()
     if not vardiya:
         return []
     mesgul = _mesgul(con, uzman_id, tarih_d.isoformat(), haric_id)
@@ -152,7 +153,7 @@ def _saatleri_hesapla(con, adaylar, uzman_secimi, sure, tarih_d, simdi, haric_id
 
 def musait_saatler(con, hizmet_idleri, uzman_id, tarih_d, simdi, haric_id=None):
     hizmetler = hizmetleri_getir(con, hizmet_idleri)
-    sure = sum(h["guncel_sure_dk"] for h in hizmetler)
+    sure = sum(h["sure_dk"] for h in hizmetler)
     adaylar = uygun_uzmanlar(con, [h["hizmet_id"] for h in hizmetler], uzman_id or None)
     if uzman_id and not adaylar:
         raise IsKurali("Seçilen uzman bu hizmetleri veremiyor veya aktif değil.")
@@ -162,7 +163,7 @@ def musait_saatler(con, hizmet_idleri, uzman_id, tarih_d, simdi, haric_id=None):
 def gun_musaitligi(con, hizmet_idleri, uzman_id, yil, ay, simdi):
     """Takvimde hangi günlerin tıklanabilir olduğu (US-05: geçmiş/kapalı günler pasif)."""
     hizmetler = hizmetleri_getir(con, hizmet_idleri)
-    sure = sum(h["guncel_sure_dk"] for h in hizmetler)
+    sure = sum(h["sure_dk"] for h in hizmetler)
     adaylar = uygun_uzmanlar(con, [h["hizmet_id"] for h in hizmetler], uzman_id or None)
     sonuc = {}
     d = date(yil, ay, 1)
@@ -175,7 +176,7 @@ def gun_musaitligi(con, hizmet_idleri, uzman_id, yil, ay, simdi):
 
 # ============================================================ randevu oluşturma (FR-12)
 def _fiyat_hesapla(con, hizmetler, kampanya_id, simdi):
-    toplam = sum(h["guncel_fiyat"] for h in hizmetler)
+    toplam = sum(h["fiyat"] for h in hizmetler)
     if not kampanya_id:
         return round(toplam, 2), None
     bugun = simdi.date().isoformat()
@@ -185,10 +186,10 @@ def _fiyat_hesapla(con, hizmetler, kampanya_id, simdi):
         raise IsKurali("Seçtiğiniz kampanya artık geçerli değil.")
     if k["indirim_orani"]:
         toplam = toplam * (1 - k["indirim_orani"] / 100)
-    elif k["paket_tutari"]:
+    elif k["paket_fiyati"]:
         if not any(h["kategori_adi"] == ayarlar.PAKET_KATEGORISI for h in hizmetler):
             raise IsKurali("Bu kampanya yalnızca 'Özel Konsept ve Gelin Paketleri' hizmetleriyle geçerlidir.")
-        toplam = k["paket_tutari"]
+        toplam = k["paket_fiyati"]
     return round(toplam, 2), k["kampanya_id"]
 
 
@@ -212,7 +213,7 @@ def randevu_olustur(con, *, musteri_id, hizmet_idleri, uzman_id, tarih, saat,
         # ---- Buradan COMMIT'e kadar veritabanı yazma kilidi bizde (NFR-03) ----
         with islem(con):
             hizmetler = hizmetleri_getir(con, hizmet_idleri)
-            sure = sum(h["guncel_sure_dk"] for h in hizmetler)
+            sure = sum(h["sure_dk"] for h in hizmetler)
             fiyat, kampanya_id = _fiyat_hesapla(con, hizmetler, kampanya_id, simdi)
             adaylar = uygun_uzmanlar(con, [h["hizmet_id"] for h in hizmetler], uzman_id or None)
             if uzman_id and not adaylar:
@@ -224,25 +225,25 @@ def randevu_olustur(con, *, musteri_id, hizmet_idleri, uzman_id, tarih, saat,
             eslesen = next((s for s in slotlar if s["saat"] == saat), None)
             if not eslesen:
                 raise Cakisma("Seçtiğiniz saat dilimi az önce doldu. Lütfen güncel saatlerden birini seçin.",
-                              alternatifler=[s["saat"] for s in slotlar][:8])
+                              kod_adi="APPOINTMENT_SLOT_UNAVAILABLE", alternatifler=[s["saat"] for s in slotlar][:8])
 
             atanan = eslesen["uzman_id"]
             bitis = saat_str(dk(saat) + sure)
             cur = con.execute(
-                """INSERT INTO randevular (referans_kodu, musteri_id, uzman_id, hizmet_id, kampanya_id,
+                """INSERT INTO randevular (referans_kodu, musteri_id, uzman_id, kampanya_id,
                        randevu_tarihi, baslangic_saati, bitis_saati, uygulanan_fiyat, uygulanan_sure_dk,
                        musteri_notu, durum, olusturma_tarihi, kaynak)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?, 'Onaylandi', ?, ?)""",
-                (_referans_uret(con, tarih_d.year), musteri_id, atanan, hizmetler[0]["hizmet_id"], kampanya_id,
+                   VALUES (?,?,?,?,?,?,?,?,?,?, 'Onaylandi', ?, ?)""",
+                (_referans_uret(con, tarih_d.year), musteri_id, atanan, kampanya_id,
                  tarih_d.isoformat(), saat, bitis, fiyat, sure, musteri_notu, zaman.iso(simdi), kaynak))
             rid = cur.lastrowid
             for h in hizmetler:   # her hizmetin İŞLEM ANI fiyat/süresi kopyalanır (FR-20)
                 con.execute("INSERT INTO randevu_hizmetleri VALUES (?,?,?,?)",
-                            (rid, h["hizmet_id"], h["guncel_fiyat"], h["guncel_sure_dk"]))
+                            (rid, h["hizmet_id"], h["fiyat"], h["sure_dk"]))
             bildirim.ekle(con, rid, "Onay")
-    except sqlite3.IntegrityError:
+    except IntegrityError:
         # Son güvenlik ağı: veritabanındaki UNIQUE indeks çifte kaydı yine de reddeder.
-        raise Cakisma("Seçtiğiniz saat dilimi az önce doldu. Lütfen başka bir saat seçin.")
+        raise Cakisma("Seçtiğiniz saat dilimi az önce doldu. Lütfen başka bir saat seçin.", kod_adi="APPOINTMENT_SLOT_UNAVAILABLE")
 
     bildirim.arka_planda_tetikle()
     return randevu_ozeti(con, rid)
@@ -254,18 +255,18 @@ def _kendi_randevusu(con, randevu_id, aktor):
     if not r:
         raise Bulunamadi("Randevu bulunamadı.")
     # IDOR koruması (NFR-10): üye yalnızca KENDİ randevusuna dokunabilir
-    if aktor["rol"] == "musteri" and r["musteri_id"] != aktor["kullanici_id"]:
+    if aktor["rol"] == ayarlar.ROL_UYE and r["musteri_id"] != aktor["kullanici_id"]:
         raise Yasak("Bu randevuya erişim yetkiniz yok.")
     return r
 
 
 def _on_iki_saat_kurali(r, aktor, simdi, islem_adi):
-    if aktor["rol"] != "musteri":
+    if aktor["rol"] != ayarlar.ROL_UYE:
         return
     if baslangic_zamani(r) - simdi < timedelta(hours=ayarlar.IPTAL_ESIGI_SAAT):
-        raise IsKurali(f"Randevunuza {ayarlar.IPTAL_ESIGI_SAAT} saatten az kaldığı için online {islem_adi} "
-                       f"yapılamamaktadır; lütfen salonumuzla iletişime geçiniz: {ayarlar.SALON['telefon']}",
-                       telefon=ayarlar.SALON["telefon"])
+        raise Cakisma(f"Randevunuza {ayarlar.IPTAL_ESIGI_SAAT} saatten az kaldığı için online {islem_adi} "
+                      f"yapılamamaktadır; lütfen salonumuzla iletişime geçiniz: {ayarlar.SALON['telefon']}",
+                      kod_adi="CANCELLATION_WINDOW_CLOSED", telefon=ayarlar.SALON["telefon"])
 
 
 def randevu_iptal(con, randevu_id, aktor, simdi=None):
@@ -273,7 +274,7 @@ def randevu_iptal(con, randevu_id, aktor, simdi=None):
     with islem(con):
         r = _kendi_randevusu(con, randevu_id, aktor)
         if r["durum"] not in AKTIF_DURUMLAR:
-            raise IsKurali("Bu durumdaki randevu iptal edilemez.")
+            raise Cakisma("Bu durumdaki randevu iptal edilemez.", kod_adi="INVALID_STATUS_TRANSITION")
         _on_iki_saat_kurali(r, aktor, simdi, "iptal")
         con.execute("UPDATE randevular SET durum='IptalEdildi' WHERE randevu_id=?", (randevu_id,))
         bildirim.ekle(con, randevu_id, "Iptal")
@@ -289,13 +290,13 @@ def randevu_ertele(con, randevu_id, aktor, tarih, saat, simdi=None):
     with islem(con):
         r = _kendi_randevusu(con, randevu_id, aktor)
         if r["durum"] not in AKTIF_DURUMLAR:
-            raise IsKurali("Bu durumdaki randevu ertelenemez.")
+            raise Cakisma("Bu durumdaki randevu ertelenemez.", kod_adi="INVALID_STATUS_TRANSITION")
         _on_iki_saat_kurali(r, aktor, simdi, "erteleme")
         # Süre, randevunun KAYITLI süresidir (fiyat/süre değişse bile bozulmaz)
         slotlar = _saatleri_hesapla(con, [r["uzman_id"]], r["uzman_id"], r["uygulanan_sure_dk"],
                                     tarih_d, simdi, haric_id=randevu_id)
         if saat not in [s["saat"] for s in slotlar]:
-            raise Cakisma("Seçtiğiniz saat müsait değil. Lütfen başka bir saat seçin.",
+            raise Cakisma("Seçtiğiniz saat müsait değil. Lütfen başka bir saat seçin.", kod_adi="APPOINTMENT_SLOT_UNAVAILABLE",
                           alternatifler=[s["saat"] for s in slotlar][:8])
         con.execute("UPDATE randevular SET randevu_tarihi=?, baslangic_saati=?, bitis_saati=?, durum='Onaylandi' "
                     "WHERE randevu_id=?",
@@ -314,7 +315,7 @@ def durum_degistir(con, randevu_id, yeni, simdi=None):
             raise Bulunamadi("Randevu bulunamadı.")
         izinli = YONETICI_GECISLERI.get(r["durum"], set())
         if yeni not in izinli:
-            raise IsKurali(f"'{r['durum']}' durumundaki randevu '{yeni}' durumuna alınamaz.")
+            raise IsKurali(f"'{r['durum']}' durumundaki randevu '{yeni}' durumuna alınamaz.", kod_adi="INVALID_STATUS_TRANSITION")
         if yeni == "Gelmedi" and simdi < baslangic_zamani(r) + timedelta(minutes=ayarlar.GELMEDI_BEKLEME_DK):
             raise IsKurali(f"'Gelmedi' yalnızca randevu saatinden {ayarlar.GELMEDI_BEKLEME_DK} dakika "
                            f"sonra işaretlenebilir.")

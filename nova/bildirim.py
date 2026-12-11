@@ -57,34 +57,37 @@ def ekle(con, randevu_id, tip):
     from .randevu_motoru import randevu_ozeti   # döngüsel import'u önlemek için burada
     o = randevu_ozeti(con, randevu_id)
     con.execute(
-        """INSERT INTO bildirim_kuyrugu (randevu_id, bildirim_tipi, kanal, alici_telefon, mesaj_icerigi)
-           VALUES (?, ?, 'SMS', ?, ?)""",
-        (randevu_id, tip, o["musteri_telefon"], mesaj_olustur(tip, o)))
+        """INSERT INTO bildirim_kuyrugu (randevu_id, bildirim_turu, kanal, alici_telefon, mesaj, olusturma_tarihi)
+           VALUES (?, ?, 'SMS', ?, ?, ?)""",
+        (randevu_id, tip, o["musteri_telefon"], mesaj_olustur(tip, o), zaman.iso(zaman.simdi())))
 
 
 def kuyrugu_isle(con, simdi=None, limit=50):
     """Bekleyen mesajları göndermeyi dener (FR-24).
 
-    Başarısız olursa deneme sayısı artar ve 5 dk sonra tekrar denenir.
-    3. denemeden sonra durum 'Basarisiz' olur ve yönetim panelinde uyarı olarak görünür.
+    Başarısız olursa deneme sayısı artar, hata kaydedilir ve `sonraki_deneme_zamani` = şimdi + 5 dk yapılır.
+    3. başarısız denemeden sonra durum 'Basarisiz' olur ve yönetim panelinde uyarı olarak görünür.
+    Gönderim hatası randevu kaydını ASLA geri almaz (randevu transaction'ı çoktan bitmiştir).
     """
     simdi = simdi or zaman.simdi()
-    esik = zaman.iso(simdi - timedelta(minutes=ayarlar.BILDIRIM_ARALIK_DK))
     satirlar = con.execute(
-        """SELECT bildirim_id, alici_telefon, mesaj_icerigi, deneme_sayisi FROM bildirim_kuyrugu
-           WHERE gonderim_durumu = 'Bekliyor' AND (son_deneme_zamani IS NULL OR son_deneme_zamani <= ?)
-           ORDER BY bildirim_id LIMIT ?""", (esik, limit)).fetchall()
+        """SELECT bildirim_id, alici_telefon, mesaj, deneme_sayisi FROM bildirim_kuyrugu
+           WHERE durum = 'Bekliyor' AND (sonraki_deneme_zamani IS NULL OR sonraki_deneme_zamani <= ?)
+           ORDER BY bildirim_id LIMIT ?""", (zaman.iso(simdi), limit)).fetchall()
     gonderilen = 0
     for s in satirlar:
         deneme = s["deneme_sayisi"] + 1
         try:
-            sms_gonder(s["alici_telefon"], s["mesaj_icerigi"])
-            durum = "Gonderildi"
+            sms_gonder(s["alici_telefon"], s["mesaj"])
+            con.execute("UPDATE bildirim_kuyrugu SET durum='Gonderildi', deneme_sayisi=?, gonderim_tarihi=?, "
+                        "sonraki_deneme_zamani=NULL, son_hata=NULL WHERE bildirim_id=?",
+                        (deneme, zaman.iso(simdi), s["bildirim_id"]))
             gonderilen += 1
-        except Exception:
+        except Exception as e:
             durum = "Basarisiz" if deneme >= ayarlar.BILDIRIM_MAKS_DENEME else "Bekliyor"
-        con.execute("UPDATE bildirim_kuyrugu SET gonderim_durumu=?, deneme_sayisi=?, son_deneme_zamani=? "
-                    "WHERE bildirim_id=?", (durum, deneme, zaman.iso(simdi), s["bildirim_id"]))
+            sonraki = None if durum == "Basarisiz" else zaman.iso(simdi + timedelta(minutes=ayarlar.BILDIRIM_ARALIK_DK))
+            con.execute("UPDATE bildirim_kuyrugu SET durum=?, deneme_sayisi=?, sonraki_deneme_zamani=?, son_hata=? "
+                        "WHERE bildirim_id=?", (durum, deneme, sonraki, str(e)[:300], s["bildirim_id"]))
     return gonderilen
 
 
